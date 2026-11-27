@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+#
+# forkflow take | borrow: one command — borrow branch from upstream + copy their paths (repeat as needed).
+#
+#   forkflow borrow mohit/sims_failure 'app/algos/*'
+#   forkflow take mohit/sims_failure src/other.py          # more paths later
+#
+# Does not rebase onto upstream. If upstream moved, run git sync before push.
+# Globs: quote *; trailing dir/* = whole subtree.
+#
+set -euo pipefail
+
+here="${BASH_SOURCE[0]%/*}"
+[[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
+# shellcheck source=primary.sh
+source "$here/primary.sh"
+# shellcheck source=pickers.sh
+source "$here/pickers.sh"
+# shellcheck source=github.sh
+source "$here/github.sh"
+# shellcheck source=borrow-common.sh
+source "$here/borrow-common.sh"
+
+log() { echo "[forkflow take] $*" >&2; }
+die() { log "ERROR: $1"; exit 1; }
+
+usage() {
+  echo "usage: forkflow borrow|take [--pick] [--dry-run] [--commit -m MSG] [-b NAME] <remote>/<branch> <path>…" >&2
+  echo "       forkflow borrow … <remote> <branch> <path>…" >&2
+  echo "  creates or reuses borrow-<remote>-<branch>, copies paths. git sync when upstream moved." >&2
+}
+
+dry=0
+do_commit=0
+message=""
+pick=0
+switch_branch=""
+positional=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --pick) pick=1; shift ;;
+    -b)
+      [[ $# -ge 2 && "$2" != -* ]] || die "-b needs a branch name"
+      switch_branch="$2"
+      shift 2
+      ;;
+    -n|--dry-run) dry=1; shift ;;
+    --commit) do_commit=1; shift ;;
+    -m)
+      [[ $# -ge 2 && "$2" != -* ]] || die "-m needs a message"
+      message="$2"
+      shift 2
+      ;;
+    --)
+      shift
+      positional+=("$@")
+      break
+      ;;
+    -*) die "unknown option: $1" ;;
+    *) positional+=("$1"); shift ;;
+  esac
+done
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository"
+detect_primary
+
+REMOTE=""
+BRANCH=""
+paths=()
+if [[ "$pick" == 1 ]]; then
+  require_github_upstream
+  require_gh
+  owners=()
+  while IFS= read -r u; do
+    [[ -n "$u" ]] && owners+=("$u")
+  done < <(github_fork_logins)
+  ((${#owners[@]})) || die "no GitHub forks (forkflow forks --sync first?)"
+  REMOTE="$(pick_menu "Fork owner:" "${owners[@]}")"
+  BRANCH="$(pick_remote_branch "$REMOTE")"
+  paths=("${positional[@]}")
+elif borrow_parse_ref_and_paths; then
+  paths=()
+  ((${#BORROW_PATHS[@]})) && paths=("${BORROW_PATHS[@]}")
+else
+  usage
+  die "expected <remote>/<branch> and at least one path"
+fi
+[[ ${#paths[@]} -ge 1 ]] || die "need at least one path. Example: forkflow take $REMOTE/$BRANCH src/foo.py"
+
+git remote get-url "$REMOTE" >/dev/null 2>&1 || die "no remote '$REMOTE'"
+
+if [[ "$do_commit" == 1 && -z "$message" ]]; then
+  die "--commit needs -m MSG"
+fi
+if [[ -n "$message" && "$do_commit" != 1 ]]; then
+  die "-m needs --commit"
+fi
+
+borrow_require_clean
+
+local_branch="$switch_branch"
+if [[ -z "$local_branch" ]]; then
+  local_branch="$(borrow_default_branch_name "$REMOTE" "$BRANCH")" \
+    || die "could not make a branch name; pass -b NAME"
+fi
+
+if [[ "$dry" == 1 ]]; then
+  if git show-ref --verify --quiet "refs/heads/$local_branch"; then
+    git switch "$local_branch" || die "could not switch to $local_branch"
+  else
+    die "no local branch $local_branch yet; run without --dry-run first"
+  fi
+else
+  borrow_ensure_branch "$REMOTE" "$BRANCH" "$local_branch" \
+    || die "could not set up $local_branch; pass -b NAME"
+fi
+
+borrow_fetch_refs "$REMOTE" "$BRANCH" "$dry"
+expanded=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && expanded+=("$line")
+done < <(borrow_expand_paths "$REMOTE" "$BRANCH" "${paths[@]}")
+log "paths: ${expanded[*]}"
+
+if [[ "$dry" == 1 ]]; then
+  log "dry run: git checkout $REMOTE/$BRANCH -- ${expanded[*]}"
+  if git show-ref --verify --quiet "refs/remotes/$PRIMARY_REMOTE/$PRIMARY"; then
+    git --no-pager diff "$PRIMARY_REMOTE/$PRIMARY" "$REMOTE/$BRANCH" -- "${expanded[@]}"
+  fi
+  exit 0
+fi
+
+borrow_checkout_paths "$REMOTE" "$BRANCH" "${expanded[@]}"
+
+if [[ "$do_commit" == 1 ]]; then
+  git commit -qm "$message" || die "git commit failed"
+  log "committed. Next: git sync && git push && forkflow pr -t TITLE"
+else
+  log "staged on $(git branch --show-current). More paths: forkflow borrow $REMOTE/$BRANCH …"
+  log "when upstream moved: git sync before push. Then push and forkflow pr."
+fi

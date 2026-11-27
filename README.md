@@ -5,9 +5,13 @@ remotes (`mohit`, `nishchay`, …). They cover the steps **before** you run [`gi
 ([gland](https://github.com/maaroofunbxd/gland) provides `git sync` and the pre-push hook that keeps your branch on
 the upstream primary).
 
-- **`forkflow fetch`** — `git fetch` the primary remote's primary branch, then `origin`, then every other remote.
-- **`forkflow borrow`** — start a branch from `upstream/<primary>`, check out selected paths from a coworker's
-  branch, stop before commit (unless `--commit`).
+- **`forkflow forks`** — list every fork on GitHub (discovery only). Download **only who you choose**:
+  `forkflow track mohit nishchay` (writes `.forkflow`), then `forkflow forks --sync` or `forkflow fetch`.
+  One-off: `forkflow forks --sync mohit`. Everything: `forkflow forks --sync --all`.
+- **`forkflow forks`** — fork owners on GitHub (`--local` = remotes in this clone; `--pick`).
+- **`forkflow branches REMOTE`** — branch names on that remote only (`--pick` = number or exact name; does **not** check out).
+- **`forkflow borrow`** — one command: create or reuse `borrow-<remote>-<branch>` from `upstream/<primary>` and copy their paths.
+- **`forkflow take`** — same thing when you want more paths later (`borrow` and `take` are equivalent).
 - **`forkflow pr`** — thin `gh pr create` on the upstream repo after you have pushed to `origin`.
 
 Nothing here pushes by itself except what `gh` does when opening a PR.
@@ -24,10 +28,17 @@ Puts `forkflow` and `forkflow-git-dir` on PATH. Python 3.9+, git, bash; `forkflo
 ## Recipe
 
 ```bash
-forkflow fetch
-forkflow borrow mohit/feat src/foo.py          # staged on borrow-mohit-feat
-# review, test, commit
-git sync                                         # from gland
+forkflow forks                    # everyone on GitHub (no download)
+forkflow track mohit nishchay     # who you care about (.forkflow in the repo)
+forkflow forks --sync             # download tracked forks only
+forkflow forks --sync mohit       # one fork now (prefix ok if unique)
+forkflow fetch                    # sync tracked, then upstream / origin / other remotes
+forkflow forks
+forkflow branches mohit-kollipara-unbxd         # remote name = GitHub login after sync
+forkflow borrow mohit-kollipara-unbxd/sims_failure 'app/algos/*'
+forkflow borrow mohit/sims_failure src/other.py      # more files (or: forkflow take …)
+# review, test, commit (or: forkflow take … --commit -m "…")
+git sync                                         # from gland — when upstream moved, not on every take
 git push -u origin HEAD                        # or --force-with-lease if git sync says so
 forkflow pr -t "Take foo from mohit" -b "Borrowed src/foo.py from mohit/feat."
 ```
@@ -37,14 +48,15 @@ forkflow pr -t "Take foo from mohit" -b "Borrowed src/foo.py from mohit/feat."
 Same primary detection as gland's `git sync`: `upstream` / `dev.local` | `main` | `master`, unless
 `GIT_PRIMARY_BRANCH` or `GIT_PRIMARY_REMOTE` are set.
 
-## forkflow borrow
+## forkflow borrow / take
 
 ```bash
-forkflow borrow <remote>/<branch> <path> [<path>…]
+forkflow borrow [--dry-run] [--commit -m MSG] [-b NAME] <remote>/<branch> <path> [<path>…]
 ```
 
-The first `/` splits remote from branch (`mohit/feature/foo` → remote `mohit`, branch `feature/foo`). Requires a
-clean **tracked** tree and **at least one path**. `-b NAME`, `--dry-run`, optional `--commit -m MSG`. Does not push.
+One command: creates or reuses `borrow-<remote>-<branch>` from `upstream/<primary>`, copies paths from their branch.
+Run again for more paths (`borrow` and `take` are the same). Does **not** rebase — run **`git sync`** before push when
+upstream moved. Shell globs: quote `*`; `dir/*` = whole subtree.
 
 ## forkflow pr
 

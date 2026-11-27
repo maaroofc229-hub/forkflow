@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#
+# forkflow branches: list branches on a coworker (or any) remote.
+#
+#   forkflow branches mohit           one branch name per line (newest first; fetches first)
+#   forkflow branches REMOTE --pick   menu (number or exact branch name); prints choice only — does not check out
+#
+set -euo pipefail
+
+here="${BASH_SOURCE[0]%/*}"
+[[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
+# shellcheck source=primary.sh
+source "$here/primary.sh"
+# shellcheck source=pickers.sh
+source "$here/pickers.sh"
+
+log() { echo "[forkflow branches] $*" >&2; }
+die() { log "ERROR: $1"; exit 1; }
+
+pick=0
+remote=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      echo "usage: forkflow branches <remote> [--pick]" >&2
+      echo "  lists remote-tracking branches only; use forkflow borrow to copy paths onto a new branch." >&2
+      exit 0
+      ;;
+    --pick) pick=1; shift ;;
+    -*) die "unknown option: $1" ;;
+    *)
+      [[ -z "$remote" ]] || die "unexpected argument: $1"
+      remote="$1"
+      shift
+      ;;
+  esac
+done
+
+[[ -n "$remote" ]] || die "usage: forkflow branches <remote> [--pick]"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository"
+detect_primary
+
+if [[ "$pick" == 1 ]]; then
+  pick_remote_branch "$remote"
+  log "to take files: forkflow borrow $remote/<branch> PATH…"
+  exit 0
+fi
+
+found=0
+while IFS= read -r name; do
+  [[ -z "$name" ]] && continue
+  found=1
+  printf '%s\n' "$name"
+done < <(remote_branch_names "$remote" 1)
+[[ "$found" == 1 ]] || die "no branches on $remote"

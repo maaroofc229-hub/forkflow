@@ -4,7 +4,7 @@ to [gland](https://github.com/maaroofunbxd/gland) (`git sync` and the pre-push h
 
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.1.9"
 
 GIT_DIR = Path(__file__).resolve().parent / "git"
 """Installed bash scripts (forkflow-fetch, forkflow-borrow, forkflow-pr, primary.sh)."""

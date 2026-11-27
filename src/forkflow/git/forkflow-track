@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+#
+# forkflow track / untrack / tracked — which GitHub forks to download (.forkflow in the repo root).
+#
+#   forkflow track mohit nishchay    add logins (prefix ok if unique among forks)
+#   forkflow untrack mohit
+#   forkflow tracked                 print the list
+#
+set -euo pipefail
+
+here="${BASH_SOURCE[0]%/*}"
+[[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
+# shellcheck source=github.sh
+source "$here/github.sh"
+
+log() { echo "[forkflow track] $*" >&2; }
+die() { log "ERROR: $1"; exit 1; }
+
+usage() {
+  echo "usage: forkflow track LOGIN [LOGIN…]" >&2
+  echo "       forkflow untrack LOGIN [LOGIN…]" >&2
+  echo "       forkflow tracked" >&2
+}
+
+cmd="${1:-}"
+shift || true
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository"
+
+case "$cmd" in
+  track|untrack)
+    ((${#@})) || { usage; die "pass at least one LOGIN"; }
+    require_github_upstream
+    require_gh
+    ;;
+  tracked)
+    [[ $# -eq 0 ]] || die "usage: forkflow tracked"
+    ;;
+  -h|--help|"")
+    usage
+    exit 0
+    ;;
+  *)
+    die "unknown command: $cmd"
+    ;;
+esac
+
+if [[ "$cmd" == tracked ]]; then
+  found=0
+  while IFS= read -r name; do
+    [[ -z "$name" ]] && continue
+    found=1
+    printf '%s\n' "$name"
+  done < <(fork_allowlist_lines)
+  [[ "$found" == 1 ]] || log "nothing tracked (forkflow track LOGIN …)"
+  exit 0
+fi
+
+for want in "$@"; do
+  resolved="$(resolve_fork_login "$want")" || die "could not resolve LOGIN $want among forks of $UPSTREAM_SLUG"
+  if [[ "$cmd" == track ]]; then
+    fork_track_add "$resolved"
+    log "tracking $resolved (forkflow tracked)"
+  else
+    fork_track_remove "$want" "$resolved"
+    log "untracked $resolved"
+  fi
+done

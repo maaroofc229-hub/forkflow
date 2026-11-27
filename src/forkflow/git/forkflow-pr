@@ -20,31 +20,14 @@ here="${BASH_SOURCE[0]%/*}"
 [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
 # shellcheck source=primary.sh
 source "$here/primary.sh"
+# shellcheck source=github.sh
+source "$here/github.sh"
 
 log() { echo "[forkflow pr] $*" >&2; }
 die() { log "ERROR: $1"; exit 1; }
 
 usage() {
   echo "usage: forkflow pr -t TITLE [-b BODY | -F FILE] [--draft]" >&2
-}
-
-# owner/repo slug from a github-style remote URL (https, ssh:// or git@host:path). Empty on failure.
-remote_slug() {
-  local url="$1" path
-  url="${url%.git}"
-  url="${url%/}"
-  if [[ "$url" == *"://"* ]]; then
-    path="${url#*://}"
-    path="${path#*@}"
-    path="${path#*/}"
-  elif [[ "$url" == *:* ]]; then
-    path="${url#*:}"
-  else
-    return 1
-  fi
-  path="${path#/}"
-  [[ "$path" == */* && -n "${path%%/*}" && -n "${path#*/}" ]] || return 1
-  printf '%s' "$path"
 }
 
 title=""

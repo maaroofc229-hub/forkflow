@@ -25,7 +25,19 @@ version = { attr = "forkflow.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-forkflow = ["git/primary.sh", "git/forkflow-fetch", "git/forkflow-borrow", "git/forkflow-pr"]
+forkflow = [
+  "git/primary.sh",
+  "git/pickers.sh",
+  "git/forkflow-fetch",
+  "git/forkflow-borrow",
+  "git/forkflow-take",
+  "git/borrow-common.sh",
+  "git/forkflow-pr",
+  "git/forkflow-branches",
+  "git/forkflow-forks",
+  "git/forkflow-track",
+  "git/github.sh",
+]
 
 [tool.ruff]
 line-length = 120

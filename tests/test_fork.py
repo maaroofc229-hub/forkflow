@@ -50,7 +50,9 @@ def git(cwd, *args, check=True):
 
 
 def commit(cwd, name, content=None):
-    (Path(cwd) / name).write_text(content if content is not None else name)
+    path = Path(cwd) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content if content is not None else name)
     git(cwd, "add", name)
     git(cwd, "commit", "-qm", name)
 
@@ -74,13 +76,84 @@ def fake_gh(tmp_path):
     return env, args
 
 
+def fake_gh_forks(tmp_path, rows, mine="t"):
+    """gh stub: auth status ok; api …/forks prints tab-separated login, ssh_url, https_url rows."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(parents=True)
+    body = "\\n".join(rows) + "\\n"
+    gh = bindir / "gh"
+    gh.write_text(
+        f"""#!/bin/sh
+case "$*" in
+  *auth*status*) exit 0 ;;
+  *forks*) printf '%b' '{body}'; exit 0 ;;
+esac
+echo "unexpected gh $*" >&2
+exit 1
+"""
+    )
+    gh.chmod(0o755)
+    os.symlink(shutil.which("git"), bindir / "git")
+    os.symlink(shutil.which("bash"), bindir / "bash")
+    env = {**os.environ, "PATH": str(bindir), "FORKFLOW_TEST_ORIGIN_OWNER": mine}
+    return env
+
+
+def test_github_forks_lists_logins(repos, tmp_path):
+    me = repos / "me"
+    git(me, "remote", "set-url", "upstream", "https://github.com/unbxd/svc.git")
+    git(me, "remote", "set-url", "origin", "https://github.com/t/svc.git")
+    env = fake_gh_forks(
+        tmp_path / "gh-list",
+        ["mohit\\tgit@m/svc.git\\thttps://github.com/mohit/svc.git", "t\\tgit@t/svc.git\\thttps://github.com/t/svc.git"],
+        mine="t",
+    )
+    out = run_script("forkflow-forks", me, env=env)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["mohit"]
+
+
+def test_forks_sync_only_named_login_not_every_fork(repos, tmp_path):
+    me = repos / "me"
+    git(me, "remote", "set-url", "upstream", "https://github.com/unbxd/svc.git")
+    git(me, "remote", "set-url", "origin", "https://github.com/t/svc.git")
+    buddy = repos / "buddy.git"
+    other = repos / "other.git"
+    git(repos, "init", "-q", "--bare", "buddy.git")
+    git(repos, "init", "-q", "--bare", "other.git")
+    buddy_url = f"file://{buddy.resolve()}"
+    other_url = f"file://{other.resolve()}"
+    rows = [
+        f"buddy\\t{buddy_url}\\t{buddy_url}",
+        f"other\\t{other_url}\\t{other_url}",
+    ]
+    env = fake_gh_forks(tmp_path / "gh-pick", rows, mine="t")
+    out = run_script("forkflow-forks", me, "--sync", "buddy", env=env)
+    assert out.returncode == 0, out.stderr
+    assert git(me, "remote", "get-url", "buddy", check=False).returncode == 0
+    assert git(me, "remote", "get-url", "other", check=False).returncode != 0
+
+
+def test_forks_sync_adds_remote_named_by_login(repos, tmp_path):
+    me = repos / "me"
+    git(me, "remote", "set-url", "upstream", "https://github.com/unbxd/svc.git")
+    git(me, "remote", "set-url", "origin", "https://github.com/t/svc.git")
+    bare = repos / "buddy.git"
+    git(repos, "init", "-q", "--bare", "buddy.git")
+    url = f"file://{bare.resolve()}"
+    env = fake_gh_forks(tmp_path / "gh-sync", [f"buddy\\t{url}\\t{url}"], mine="t")
+    out = run_script("forkflow-forks", me, "--sync", "buddy", env=env)
+    assert out.returncode == 0, out.stderr
+    assert git(me, "remote", "get-url", "buddy").stdout.strip() == url
+
+
 def test_fetch_updates_upstream_origin_and_coworker_remotes(repos):
     me = repos / "me"
     commit(repos / "seed", "B")
     git(repos / "seed", "push", "-q", "origin", "main")
     git(repos, "init", "-q", "--bare", "nishchay.git")
     git(me, "remote", "add", "nishchay", "../nishchay.git")
-    out = run_script("forkflow-fetch", me)
+    out = run_script("forkflow-fetch", me, env={**os.environ, "FORKFLOW_SKIP_FORK_SYNC": "1"})
     assert out.returncode == 0, out.stderr
     assert "fetching upstream/main" in out.stderr
     assert "fetching origin" in out.stderr
@@ -88,6 +161,45 @@ def test_fetch_updates_upstream_origin_and_coworker_remotes(repos):
     assert "fetching nishchay" in out.stderr
     assert git(me, "log", "-1", "--format=%s", "upstream/main").stdout.strip() == "B"
     assert git(me, "log", "-1", "--format=%s", "mohit/feat").stdout.strip() == "b.py"
+
+
+def test_users_local_lists_configured_coworker_remotes(repos):
+    me = repos / "me"
+    out = run_script("forkflow-forks", me, "--local")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "mohit"
+    assert "upstream" not in out.stdout
+    assert "origin" not in out.stdout
+
+
+def test_branches_lists_remote_branches(repos):
+    me = repos / "me"
+    out = run_script("forkflow-branches", me, "mohit")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["feat"]
+
+
+def test_borrow_expands_glob_under_directory(repos):
+    mw = repos / "mohit-wt"
+    commit(mw, "components/deploy/sims/a.py", "a")
+    commit(mw, "components/deploy/sims/nested/b.py", "b")
+    commit(mw, "components/other/c.py", "c")
+    git(mw, "push", "-q", "fork", "feat")
+    me = repos / "me"
+    git(me, "fetch", "-q", "mohit")
+    out = run_script("forkflow-borrow", me, "mohit/feat", "components/deploy/sims/*")
+    assert out.returncode == 0, out.stderr
+    assert (me / "components/deploy/sims/a.py").read_text() == "a"
+    assert (me / "components/deploy/sims/nested/b.py").read_text() == "b"
+    assert not (me / "components/other/c.py").exists()
+
+
+def test_borrow_user_branch_two_words(repos):
+    me = repos / "me"
+    out = run_script("forkflow-borrow", me, "mohit", "feat", "a.py")
+    assert out.returncode == 0, out.stderr
+    assert git(me, "branch", "--show-current").stdout.strip() == "borrow-mohit-feat"
+    assert (me / "a.py").read_text() == "from mohit\n"
 
 
 def test_borrow_one_file_stops_before_commit_and_does_not_push(repos):
@@ -139,34 +251,48 @@ def test_borrow_dry_run_does_not_touch_the_tree(repos):
     fetched = run_script("forkflow-fetch", me)
     assert fetched.returncode == 0, fetched.stderr
     before = git(me, "rev-parse", "mohit/feat").stdout
-    head = git(me, "rev-parse", "HEAD").stdout
-    branch = git(me, "branch", "--show-current").stdout
-    status = git(me, "status", "--porcelain").stdout
     commit(repos / "mohit-wt", "a.py", "newer\n")
     git(repos / "mohit-wt", "push", "-q", "fork", "feat")
-    out = run_script("forkflow-borrow", me, "--dry-run", "mohit/feat", "a.py")
+    assert (
+        run_script("forkflow-borrow", me, "--commit", "-m", "seed", "mohit/feat", "a.py").returncode == 0
+    )
+    borrow_head = git(me, "rev-parse", "HEAD").stdout
+    git(me, "checkout", "-q", "main")
+    out = run_script("forkflow-take", me, "--dry-run", "mohit/feat", "a.py")
     assert out.returncode == 0, out.stderr
-    assert "git switch -c borrow-mohit-feat upstream/main" in out.stderr
-    assert "stop before commit" in out.stderr
-    assert "from mohit" in out.stdout
-    assert "newer" not in out.stdout
-    assert git(me, "rev-parse", "HEAD").stdout == head
-    assert git(me, "branch", "--show-current").stdout == branch
-    assert git(me, "status", "--porcelain").stdout == status
-    assert git(me, "rev-parse", "mohit/feat").stdout == before
-    assert "borrow-mohit-feat" not in git(me, "branch").stdout
+    assert "dry run: git checkout" in out.stderr
+    assert git(me, "rev-parse", "HEAD").stdout == borrow_head
+    assert git(me, "branch", "--show-current").stdout.strip() == "borrow-mohit-feat"
+    assert git(me, "status", "--porcelain").stdout == ""
+    assert (me / "a.py").read_text() == "newer\n"
+    assert git(me, "rev-parse", "mohit/feat").stdout != before
+    assert "borrow-mohit-feat" in git(me, "branch").stdout
 
 
-def test_borrow_requires_a_path_and_a_clean_tracked_tree(repos):
+def test_borrow_requires_at_least_one_path(repos):
     me = repos / "me"
     missing = run_script("forkflow-borrow", me, "mohit/feat")
     assert missing.returncode != 0 and "at least one path" in missing.stderr
     assert git(me, "branch", "--show-current").stdout.strip() == "main"
+    git(me, "checkout", "-q", "-b", "borrow-mohit-feat")
+    git(me, "checkout", "-q", "main")
     (me / "A").write_text("dirty\n")
-    dirty = run_script("forkflow-borrow", me, "--dry-run", "mohit/feat", "a.py")
+    dirty = run_script("forkflow-take", me, "--dry-run", "mohit/feat", "a.py")
     assert dirty.returncode != 0 and "tracked" in dirty.stderr
     assert git(me, "branch", "--show-current").stdout.strip() == "main"
     assert (me / "A").read_text() == "dirty\n"
+
+
+def test_borrow_reuses_branch_for_more_paths(repos):
+    me = repos / "me"
+    assert (
+        run_script("forkflow-borrow", me, "--commit", "-m", "take a", "mohit/feat", "a.py").returncode == 0
+    )
+    git(me, "checkout", "-q", "main")
+    out = run_script("forkflow-borrow", me, "mohit/feat", "b.py")
+    assert out.returncode == 0, out.stderr
+    assert (me / "a.py").read_text() == "from mohit\n"
+    assert (me / "b.py").read_text() == "other\n"
 
 
 def test_borrow_refuses_an_unknown_remote(repos):

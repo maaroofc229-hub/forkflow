@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+#
+# forkflow forks: list GitHub forks of upstream, download some, pick a fork owner.
+#
+#   forkflow forks                        every fork owner on GitHub (no git fetch)
+#   forkflow forks --local                remotes already in this clone (not upstream/origin)
+#   forkflow forks --pick                 menu: number or full login on stdout
+#   forkflow forks --sync [LOGIN…]        download some; --sync --all for everyone
+#
+set -euo pipefail
+
+here="${BASH_SOURCE[0]%/*}"
+[[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
+# shellcheck source=primary.sh
+source "$here/primary.sh"
+# shellcheck source=pickers.sh
+source "$here/pickers.sh"
+# shellcheck source=github.sh
+source "$here/github.sh"
+
+log() { echo "[forkflow forks] $*" >&2; }
+die() { log "ERROR: $1"; exit 1; }
+
+sync=0
+sync_all=0
+pick=0
+local_only=0
+logins=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      echo "usage: forkflow forks [--local] [--pick] [--sync [--all] [LOGIN…]]" >&2
+      echo "  list fork owners (GitHub). Track who to download: forkflow track LOGIN." >&2
+      echo "  forkflow tracked — who you download; forkflow branches REMOTE — branch names only." >&2
+      exit 0
+      ;;
+    --sync) sync=1; shift ;;
+    --all) sync_all=1; shift ;;
+    --pick) pick=1; shift ;;
+    --local) local_only=1; shift ;;
+    -*) die "unknown option: $1" ;;
+    *) logins+=("$1"); shift ;;
+  esac
+done
+
+((${#logins[@]})) && [[ "$sync_all" == 1 ]] && die "pass LOGIN names or --all, not both"
+[[ "$sync" == 1 && ( "$pick" == 1 || "$local_only" == 1 ) ]] && die "--sync does not combine with --pick or --local"
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository"
+detect_primary
+
+list_fork_owners() {
+  if [[ "$local_only" == 1 ]]; then
+    coworker_remotes
+    return
+  fi
+  require_github_upstream
+  require_gh
+  github_fork_logins
+}
+
+if [[ "$pick" == 1 ]]; then
+  owners=()
+  while IFS= read -r o; do
+    [[ -n "$o" ]] && owners+=("$o")
+  done < <(list_fork_owners)
+  ((${#owners[@]})) || die "no forks to pick (forkflow forks --sync?)"
+  pick_menu "Fork owner:" "${owners[@]}"
+  exit 0
+fi
+
+if [[ "$sync" == 1 ]]; then
+  require_github_upstream
+  require_gh
+  local_resolved=()
+  if ((${#logins[@]})); then
+    for want in "${logins[@]}"; do
+      local_resolved+=("$(resolve_fork_login "$want")")
+    done
+    log "syncing ${#local_resolved[@]} fork(s) of $UPSTREAM_SLUG"
+    SYNC_ALL=0 sync_github_forks "${local_resolved[@]}"
+  elif [[ "$sync_all" == 1 ]]; then
+    log "syncing all forks of $UPSTREAM_SLUG"
+    SYNC_ALL=1 sync_github_forks
+  else
+    if ! fork_allowlist_nonempty; then
+      die "nothing to sync: forkflow track LOGIN … or forkflow forks --sync LOGIN… or --all"
+    fi
+    log "syncing tracked forks of $UPSTREAM_SLUG (.forkflow / FORKFLOW_FORKS)"
+    SYNC_ALL=0 sync_github_forks
+  fi
+  log "done"
+  exit 0
+fi
+
+found=0
+while IFS= read -r login; do
+  [[ -z "$login" ]] && continue
+  found=1
+  printf '%s\n' "$login"
+done < <(list_fork_owners)
+[[ "$found" == 1 ]] || die "no forks listed"

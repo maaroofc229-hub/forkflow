@@ -6,7 +6,9 @@
 #   2. origin                                 (the whole fork, when it isn't already the primary remote)
 #   3. every other remote                     (coworker forks: mohit, nishchay, …)
 #
-# Same primary detection as git-sync. Overrides: GIT_PRIMARY_BRANCH, GIT_PRIMARY_REMOTE.
+# Optionally syncs only tracked forks (.forkflow / FORKFLOW_FORKS), never all forks by default.
+# Skip with FORKFLOW_SKIP_FORK_SYNC=1. Same primary detection as git-sync.
+# Overrides: GIT_PRIMARY_BRANCH, GIT_PRIMARY_REMOTE.
 #
 set -euo pipefail
 
@@ -14,6 +16,8 @@ here="${BASH_SOURCE[0]%/*}"
 [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
 # shellcheck source=primary.sh
 source "$here/primary.sh"
+# shellcheck source=github.sh
+source "$here/github.sh"
 
 log() { echo "[forkflow fetch] $*" >&2; }
 die() { log "ERROR: $1"; exit 1; }
@@ -25,6 +29,17 @@ fi
 [[ $# -eq 0 ]] || die "usage: forkflow fetch"
 git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository"
 detect_primary
+
+if [[ "${FORKFLOW_SKIP_FORK_SYNC:-}" != 1 ]]; then
+  if git remote get-url upstream >/dev/null 2>&1 && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    url="$(git remote get-url upstream)"
+    if github_host_ok "$url" && fork_allowlist_nonempty; then
+      require_github_upstream
+      log "syncing tracked forks of $UPSTREAM_SLUG"
+      SYNC_ALL=0 sync_github_forks || die "fork sync failed"
+    fi
+  fi
+fi
 
 if [[ "$PRIMARY_REMOTE" == "origin" ]]; then
   log "fetching origin"
